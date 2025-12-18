@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>KALEIDOSCOPE - ビー玉万華鏡</title>
+<style>
+/* ================== 基本スタイル ================== */
+body { 
+  margin: 0; 
+  display: flex; 
+  flex-direction: column; 
+  height: 100vh; 
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; 
+  overflow: hidden; 
+  transition: background-color 2.5s ease;
+  color: #f0f0f0;
+}
+canvas { 
+  position: absolute; 
+  top: 0; 
+  left: 0; 
+  width: 100%; 
+  height: 100%; 
+  display: block; 
+  z-index:1;
+}
+#controls { 
+  position: fixed; 
+  bottom: 20px; 
+  left: 50%; 
+  transform: translateX(-50%);
+  padding: 15px 30px;
+  background: rgba(10,10,10,0.7);
+  border-radius: 8px;
+  display: flex;
+  gap: 20px;
+  z-index: 10;
+  flex-wrap: nowrap;
+}
+label {
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-transform: uppercase;
+}
+input[type=range]{ width:140px; }
+input[type=file]{ cursor:pointer; }
+</style>
+</head>
+
+<body>
+<div id="controls">
+  <input type="file" id="imageLoader" accept="image/*" multiple>
+  <label>回転スピード
+    <input type="range" id="speedRange" min="-2" max="2" step="0.01" value="0.5">
+  </label>
+  <label>分割数
+    <input type="range" id="sliceRange" min="0" max="24" step="1" value="12">
+  </label>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+// =====================
+// Canvasセットアップ
+// =====================
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+function resizeCanvas(){
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resizeCanvas();
+window.addEventListener("resize", resizeCanvas);
+
+// =====================
+// 画像とコントロール
+// =====================
+const imageLoader = document.getElementById("imageLoader");
+const speedRange = document.getElementById("speedRange");
+const sliceRange = document.getElementById("sliceRange");
+
+let images=[];
+let currentIndex=0;
+let fade=1;
+
+// 動的背景色用
+let dynamicColorPalette=[];
+let colorIntervalId;
+
+// =====================
+// 🔵 ジャイロ関連
+// =====================
+let gyroEnabled=false;
+let gyroX=0, gyroY=0;
+let targetAngle=0;
+
+function enableGyro(){
+  if(typeof DeviceOrientationEvent !== "undefined" &&
+     typeof DeviceOrientationEvent.requestPermission === "function"){
+    DeviceOrientationEvent.requestPermission()
+      .then(state => { if(state==="granted") gyroEnabled=true; })
+      .catch(console.error);
+  } else {
+    gyroEnabled=true;
+  }
+}
+canvas.addEventListener("click", enableGyro, {once:true});
+
+// ジャイロ値取得
+window.addEventListener("deviceorientation", (event)=>{
+  if(!gyroEnabled) return;
+  gyroX = event.gamma || 0; // 左右
+  gyroY = event.beta || 0;  // 前後
+  targetAngle = gyroX * 0.01; // 回転に変換
+});
+
+// =====================
+// 画像ロード
+// =====================
+imageLoader.addEventListener("change", ()=>{
+  images=[];
+  currentIndex=0;
+  fade=1;
+  if(imageLoader.files.length>0){
+    for(let file of imageLoader.files){
+      const img=new Image();
+      img.crossOrigin="Anonymous";
+      img.src=URL.createObjectURL(file);
+      img.onload=()=>{
+        createColorPalette(img);
+        startColorChangeInterval();
+        draw(0);
+      };
+      images.push(img);
+    }
+  } else {
+    dynamicColorPalette=[];
+    if(colorIntervalId) clearInterval(colorIntervalId);
+    document.body.style.backgroundColor="#000";
+  }
+});
+
+// スクロールで画像切替
+window.addEventListener("wheel", (e)=>{
+  if(images.length===0) return;
+  fade=0;
+  currentIndex = e.deltaY>0
+    ? (currentIndex+1)%images.length
+    : (currentIndex-1+images.length)%images.length;
+  if(images[currentIndex] && images[currentIndex].complete){
+    createColorPalette(images[currentIndex]);
+  }
+});
+
+// タップで画像切替（スマホ用）
+canvas.addEventListener("click", ()=>{
+  if(images.length===0) return;
+  fade=0;
+  currentIndex = (currentIndex+1)%images.length;
+  createColorPalette(images[currentIndex]);
+});
+
+// =====================
+// 背景色生成
+// =====================
+function createColorPalette(img){
+  const tempCanvas=document.createElement("canvas");
+  const tempCtx=tempCanvas.getContext("2d");
+  const sampleSize=50;
+  tempCanvas.width=tempCanvas.height=sampleSize;
+  tempCtx.drawImage(img,0,0,sampleSize,sampleSize);
+  const data=tempCtx.getImageData(0,0,sampleSize,sampleSize).data;
+  const colors={};
+  const step=4*10;
+  for(let i=0;i<data.length;i+=step){
+    const r=data[i], g=data[i+1], b=data[i+2];
+    const hex = ((r<<16)|(g<<8)|b).toString(16).padStart(6,'0');
+    colors[hex]=(colors[hex]||0)+1;
+  }
+  const sorted=Object.keys(colors).sort((a,b)=>colors[b]-colors[a]).slice(0,4);
+  const newPalette=[];
+  sorted.forEach(hex=>{
+    const r=parseInt(hex.substring(0,2),16)/255;
+    const g=parseInt(hex.substring(2,4),16)/255;
+    const b=parseInt(hex.substring(4,6),16)/255;
+    const lightR = Math.min(1,r+0.3)*255;
+    const lightG = Math.min(1,g+0.3)*255;
+    const lightB = Math.min(1,b+0.3)*255;
+    const pastel=`#${Math.round(lightR).toString(16).padStart(2,'0')}${Math.round(lightG).toString(16).padStart(2,'0')}${Math.round(lightB).toString(16).padStart(2,'0')}`;
+    newPalette.push(pastel);
+  });
+  if(newPalette.length===0) newPalette.push('#f0f8ff','#f5f5dc','#f0fff0','#ffefd5');
+  dynamicColorPalette=newPalette;
+}
+function changeBackgroundColor(){
+  if(dynamicColorPalette.length===0){ document.body.style.backgroundColor="#000"; return; }
+  const idx=Math.floor(Math.random()*dynamicColorPalette.length);
+  document.body.style.backgroundColor=dynamicColorPalette[idx];
+}
+function startColorChangeInterval(){
+  if(colorIntervalId) clearInterval(colorIntervalId);
+  colorIntervalId=setInterval(changeBackgroundColor,3000);
+}
+
+// =====================
+// 描画
+// =====================
+let angle=0,lastTime=0,moveStrength=200;
+
+function draw(timestamp){
+  requestAnimationFrame(draw);
+  if(images.length===0) return;
+  const img=images[currentIndex];
+
+  const now=timestamp||0;
+  const delta = lastTime ? (now-lastTime)/1000 : 0;
+  lastTime=now;
+
+  const w=canvas.width,h=canvas.height,cx=w/2,cy=h/2;
+  const radius=Math.min(w,h)*0.48;
+
+  let speed=parseFloat(speedRange.value);
+  let slices=parseInt(sliceRange.value);
+
+  // 🔵 回転
+  angle += speed*delta;
+  angle += (targetAngle - angle)*0.05;
+
+  // 🔵 ジャイロで画像移動
+  const moveX = gyroX * 4;
+  const moveY = gyroY * 4;
+
+  if(fade<1) fade+=0.05;
+  ctx.globalAlpha=fade;
+  ctx.clearRect(0,0,w,h);
+
+  // 円マスク
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx,cy,radius,0,Math.PI*2);
+  ctx.clip();
+
+  const scaleX=(radius*2)/img.width;
+  const scaleY=(radius*2)/img.height;
+  const scale=Math.max(scaleX,scaleY)*1.4;
+
+  const iw=img.width*scale;
+  const ih=img.height*scale;
+
+  if(slices===0){
+    ctx.save();
+    ctx.translate(cx,cy);
+    ctx.rotate(angle);
+    ctx.drawImage(img,-iw/2+moveX,-ih/2+moveY,iw,ih);
+    ctx.restore();
+    ctx.restore();
+    ctx.globalAlpha=1;
+    return;
+  }
+
+  const sliceAngle=(Math.PI*2)/slices;
+  for(let i=0;i<slices;i++){
+    ctx.save();
+    ctx.translate(cx,cy);
+    ctx.rotate(sliceAngle*i+angle);
+    ctx.beginPath();
+    const clipW=radius*1.8;
+    const half=Math.tan(sliceAngle/2)*clipW;
+    ctx.moveTo(0,0);
+    ctx.lineTo(clipW,-half);
+    ctx.lineTo(clipW,half);
+    ctx.closePath();
+    ctx.clip();
+    if(i%2===1) ctx.scale(-1,1);
+    ctx.drawImage(img,-iw/2+moveX,-ih/2+moveY,iw,ih);
+    ctx.restore();
+  }
+
+  ctx.restore();
+  ctx.globalAlpha=1;
+}
+
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
